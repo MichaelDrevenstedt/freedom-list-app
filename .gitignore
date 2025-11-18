@@ -1,0 +1,33 @@
+# Environment and configuration files
+config.js.local
+.env
+.env.local
+
+# macOS
+.DS_Store
+
+# Windows
+Thumbs.db
+
+# Editor directories and files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Logs
+*.log
+
+# Dependencies (if you add npm later)
+node_modules/
+package-lock.json
+yarn.lock
+
+# Build outputs (if you add a build process later)
+dist/
+build/
+
+# Temporary files
+*.tmp
+.cache/
