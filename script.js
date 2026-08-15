@@ -1,60 +1,27 @@
-// Initialize Supabase client
-const { createClient } = supabase;
-let supabaseClient;
-let currentUser = null;
+// Freedom List App — all data is stored locally in the browser (localStorage).
+// No backend, no account, no configuration needed.
+
+const STORAGE_KEY = 'freedomListData';
+
+let appData = { lists: [] };
 let currentListId = null;
-let items = [];
 let draggedElement = null;
 
 // Initialize the app
-document.addEventListener('DOMContentLoaded', async () => {
-    // Check if Supabase config is set
-    if (!SUPABASE_CONFIG.url || SUPABASE_CONFIG.url === 'YOUR_SUPABASE_URL') {
-        showError('Please configure your Supabase credentials in config.js');
-        return;
-    }
-
-    // Initialize Supabase client
-    supabaseClient = createClient(SUPABASE_CONFIG.url, SUPABASE_CONFIG.anonKey);
-
-    // Check for existing session
-    const { data: { session } } = await supabaseClient.auth.getSession();
-
-    if (session) {
-        currentUser = session.user;
-        await handleSuccessfulAuth();
-    } else {
-        showAuthModal();
-    }
-
-    // Set up auth state change listener
-    supabaseClient.auth.onAuthStateChange(async (event, session) => {
-        if (event === 'SIGNED_IN' && session) {
-            currentUser = session.user;
-            await handleSuccessfulAuth();
-        } else if (event === 'SIGNED_OUT') {
-            handleSignOut();
-        }
-    });
-
-    // Set up event listeners
+document.addEventListener('DOMContentLoaded', () => {
+    loadData();
     setupEventListeners();
+    populateListDropdown();
+
+    if (appData.lists.length > 0) {
+        selectList(appData.lists[0].id);
+    } else {
+        showEmptyState();
+    }
 });
 
 // Event Listeners Setup
 function setupEventListeners() {
-    // Auth form
-    const authForm = document.getElementById('authForm');
-    authForm.addEventListener('submit', handleAuthSubmit);
-
-    // Auth toggle (switch between sign in and sign up)
-    const authToggleBtn = document.getElementById('authToggleBtn');
-    authToggleBtn.addEventListener('click', toggleAuthMode);
-
-    // Logout button
-    const logoutBtn = document.getElementById('logoutBtn');
-    logoutBtn.addEventListener('click', handleLogout);
-
     // List management
     const addListBtn = document.getElementById('addListBtn');
     addListBtn.addEventListener('click', createNewList);
@@ -67,272 +34,184 @@ function setupEventListeners() {
 
     const deleteListBtn = document.getElementById('deleteListBtn');
     deleteListBtn.addEventListener('click', deleteCurrentList);
+
+    // Backup / restore
+    const exportBtn = document.getElementById('exportBtn');
+    exportBtn.addEventListener('click', exportData);
+
+    const importBtn = document.getElementById('importBtn');
+    const importFileInput = document.getElementById('importFileInput');
+    importBtn.addEventListener('click', () => importFileInput.click());
+    importFileInput.addEventListener('change', importData);
 }
 
 // ============================================
-// AUTHENTICATION FUNCTIONS
+// STORAGE FUNCTIONS
 // ============================================
 
-let isSignUpMode = false;
-
-function showAuthModal() {
-    document.getElementById('authModal').style.display = 'flex';
-    document.getElementById('appContainer').style.display = 'none';
-}
-
-function hideAuthModal() {
-    document.getElementById('authModal').style.display = 'none';
-    document.getElementById('appContainer').style.display = 'block';
-}
-
-function toggleAuthMode() {
-    isSignUpMode = !isSignUpMode;
-    const title = document.getElementById('authTitle');
-    const submitBtn = document.getElementById('authSubmitBtn');
-    const toggleText = document.getElementById('authToggleText');
-    const toggleBtn = document.getElementById('authToggleBtn');
-
-    if (isSignUpMode) {
-        title.textContent = 'Create Your Account';
-        submitBtn.textContent = 'Sign Up';
-        toggleText.textContent = 'Already have an account?';
-        toggleBtn.textContent = 'Sign In';
-    } else {
-        title.textContent = 'Welcome to Freedom List';
-        submitBtn.textContent = 'Sign In';
-        toggleText.textContent = "Don't have an account?";
-        toggleBtn.textContent = 'Sign Up';
-    }
-
-    // Clear error
-    hideAuthError();
-}
-
-async function handleAuthSubmit(e) {
-    e.preventDefault();
-
-    const email = document.getElementById('email').value;
-    const password = document.getElementById('password').value;
-    const submitBtn = document.getElementById('authSubmitBtn');
-
-    // Disable button and show loading
-    submitBtn.disabled = true;
-    submitBtn.textContent = isSignUpMode ? 'Signing Up...' : 'Signing In...';
-
+function loadData() {
     try {
-        let result;
-
-        if (isSignUpMode) {
-            result = await supabaseClient.auth.signUp({ email, password });
-
-            if (result.error) throw result.error;
-
-            if (result.data.user && result.data.user.identities?.length === 0) {
-                showAuthError('This email is already registered. Please sign in instead.');
-                toggleAuthMode();
-            } else {
-                showAuthError('Check your email for the confirmation link!', false);
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && Array.isArray(parsed.lists)) {
+                appData = parsed;
             }
-        } else {
-            result = await supabaseClient.auth.signInWithPassword({ email, password });
-
-            if (result.error) throw result.error;
-
-            // Success handled by onAuthStateChange listener
         }
     } catch (error) {
-        showAuthError(error.message);
-    } finally {
-        submitBtn.disabled = false;
-        submitBtn.textContent = isSignUpMode ? 'Sign Up' : 'Sign In';
+        console.error('Could not read saved data:', error);
     }
 }
 
-async function handleSuccessfulAuth() {
-    hideAuthModal();
-    document.getElementById('logoutBtn').style.display = 'block';
-    await loadUserLists();
+function saveData() {
+    try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
+    } catch (error) {
+        showError('Error saving data: ' + error.message);
+    }
 }
 
-async function handleLogout() {
-    await supabaseClient.auth.signOut();
+function generateId() {
+    return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
 }
 
-function handleSignOut() {
-    currentUser = null;
-    currentListId = null;
-    items = [];
-    document.getElementById('logoutBtn').style.display = 'none';
-    showAuthModal();
+function getCurrentList() {
+    return appData.lists.find(list => list.id === currentListId) || null;
 }
 
-function showAuthError(message, isError = true) {
-    const errorDiv = document.getElementById('authError');
-    errorDiv.textContent = message;
-    errorDiv.style.display = 'block';
-    errorDiv.style.background = isError ? '#fee2e2' : '#d1fae5';
-    errorDiv.style.color = isError ? '#ef4444' : '#10b981';
+// ============================================
+// BACKUP / RESTORE FUNCTIONS
+// ============================================
+
+function exportData() {
+    const blob = new Blob([JSON.stringify(appData, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'freedom-list-backup.json';
+    a.click();
+    URL.revokeObjectURL(url);
 }
 
-function hideAuthError() {
-    document.getElementById('authError').style.display = 'none';
+function importData(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = () => {
+        try {
+            const parsed = JSON.parse(reader.result);
+            if (!parsed || !Array.isArray(parsed.lists)) {
+                throw new Error('Not a valid Freedom List backup file.');
+            }
+            if (!confirm('Importing will replace all current lists. Continue?')) {
+                return;
+            }
+            appData = parsed;
+            saveData();
+            populateListDropdown();
+            if (appData.lists.length > 0) {
+                selectList(appData.lists[0].id);
+            } else {
+                currentListId = null;
+                showEmptyState();
+                hideListActions();
+            }
+        } catch (error) {
+            showError('Error importing data: ' + error.message);
+        } finally {
+            e.target.value = '';
+        }
+    };
+    reader.readAsText(file);
 }
 
 // ============================================
 // LIST MANAGEMENT FUNCTIONS
 // ============================================
 
-async function loadUserLists() {
-    showLoading();
+function populateListDropdown() {
+    const dropdown = document.getElementById('listDropdown');
+    dropdown.innerHTML = '<option value="">Select a list...</option>';
 
-    try {
-        const { data, error } = await supabaseClient
-            .from('lists')
-            .select('*')
-            .eq('user_id', currentUser.id)
-            .order('created_at', { ascending: true });
-
-        if (error) throw error;
-
-        const dropdown = document.getElementById('listDropdown');
-        dropdown.innerHTML = '<option value="">Select a list...</option>';
-
-        if (data && data.length > 0) {
-            data.forEach(list => {
-                const option = document.createElement('option');
-                option.value = list.id;
-                option.textContent = list.name;
-                dropdown.appendChild(option);
-            });
-
-            // Auto-select first list
-            currentListId = data[0].id;
-            dropdown.value = currentListId;
-            await loadListItems(currentListId);
-            showListActions();
-        } else {
-            // No lists yet, show empty state
-            showEmptyState();
-        }
-    } catch (error) {
-        showError('Error loading lists: ' + error.message);
-    } finally {
-        hideLoading();
-    }
+    appData.lists.forEach(list => {
+        const option = document.createElement('option');
+        option.value = list.id;
+        option.textContent = list.name;
+        dropdown.appendChild(option);
+    });
 }
 
-async function createNewList() {
+function selectList(listId) {
+    currentListId = listId;
+    document.getElementById('listDropdown').value = listId;
+    renderListItems();
+    showListActions();
+}
+
+function createNewList() {
     const listName = prompt('Enter a name for your new list:');
 
     if (!listName || listName.trim() === '') return;
 
-    showLoading();
+    const newList = {
+        id: generateId(),
+        name: listName.trim(),
+        items: []
+    };
 
-    try {
-        const { data, error } = await supabaseClient
-            .from('lists')
-            .insert([
-                {
-                    name: listName.trim(),
-                    user_id: currentUser.id
-                }
-            ])
-            .select()
-            .single();
-
-        if (error) throw error;
-
-        // Reload lists and select the new one
-        await loadUserLists();
-        document.getElementById('listDropdown').value = data.id;
-        currentListId = data.id;
-        await loadListItems(data.id);
-        showListActions();
-    } catch (error) {
-        showError('Error creating list: ' + error.message);
-    } finally {
-        hideLoading();
-    }
+    appData.lists.push(newList);
+    saveData();
+    populateListDropdown();
+    selectList(newList.id);
 }
 
-async function handleListChange(e) {
+function handleListChange(e) {
     const listId = e.target.value;
 
     if (!listId) {
+        currentListId = null;
         showEmptyState();
         hideListActions();
         return;
     }
 
-    currentListId = listId;
-    await loadListItems(listId);
-    showListActions();
+    selectList(listId);
 }
 
-async function renameCurrentList() {
-    if (!currentListId) return;
+function renameCurrentList() {
+    const list = getCurrentList();
+    if (!list) return;
+
+    const newName = prompt('Enter new name for this list:', list.name);
+
+    if (!newName || newName.trim() === '' || newName === list.name) return;
+
+    list.name = newName.trim();
+    saveData();
 
     const dropdown = document.getElementById('listDropdown');
-    const currentName = dropdown.options[dropdown.selectedIndex].text;
-    const newName = prompt('Enter new name for this list:', currentName);
-
-    if (!newName || newName.trim() === '' || newName === currentName) return;
-
-    showLoading();
-
-    try {
-        const { error } = await supabaseClient
-            .from('lists')
-            .update({ name: newName.trim() })
-            .eq('id', currentListId)
-            .eq('user_id', currentUser.id);
-
-        if (error) throw error;
-
-        // Update dropdown
-        dropdown.options[dropdown.selectedIndex].text = newName.trim();
-    } catch (error) {
-        showError('Error renaming list: ' + error.message);
-    } finally {
-        hideLoading();
-    }
+    dropdown.options[dropdown.selectedIndex].text = list.name;
 }
 
-async function deleteCurrentList() {
-    if (!currentListId) return;
+function deleteCurrentList() {
+    const list = getCurrentList();
+    if (!list) return;
 
-    const dropdown = document.getElementById('listDropdown');
-    const listName = dropdown.options[dropdown.selectedIndex].text;
-
-    if (!confirm(`Are you sure you want to delete "${listName}" and all its items?`)) {
+    if (!confirm(`Are you sure you want to delete "${list.name}" and all its items?`)) {
         return;
     }
 
-    showLoading();
+    appData.lists = appData.lists.filter(l => l.id !== list.id);
+    saveData();
+    populateListDropdown();
 
-    try {
-        // Delete all items in the list first
-        await supabaseClient
-            .from('items')
-            .delete()
-            .eq('list_id', currentListId)
-            .eq('user_id', currentUser.id);
-
-        // Delete the list
-        const { error } = await supabaseClient
-            .from('lists')
-            .delete()
-            .eq('id', currentListId)
-            .eq('user_id', currentUser.id);
-
-        if (error) throw error;
-
+    if (appData.lists.length > 0) {
+        selectList(appData.lists[0].id);
+    } else {
         currentListId = null;
-        await loadUserLists();
-    } catch (error) {
-        showError('Error deleting list: ' + error.message);
-    } finally {
-        hideLoading();
+        showEmptyState();
+        hideListActions();
     }
 }
 
@@ -348,34 +227,18 @@ function hideListActions() {
 // LIST ITEMS FUNCTIONS
 // ============================================
 
-async function loadListItems(listId) {
-    showLoading();
-
-    try {
-        const { data, error } = await supabaseClient
-            .from('items')
-            .select('*')
-            .eq('list_id', listId)
-            .eq('user_id', currentUser.id)
-            .order('position', { ascending: true });
-
-        if (error) throw error;
-
-        items = data || [];
-        renderListItems();
-    } catch (error) {
-        showError('Error loading items: ' + error.message);
-    } finally {
-        hideLoading();
-    }
-}
-
 function renderListItems() {
     const container = document.getElementById('listContainer');
     container.innerHTML = '';
 
+    const list = getCurrentList();
+    if (!list) {
+        showEmptyState();
+        return;
+    }
+
     // Render existing items
-    items.forEach((item, index) => {
+    list.items.forEach((item, index) => {
         container.appendChild(createListItemElement(item, index));
     });
 
@@ -406,13 +269,13 @@ function createListItemElement(item, index) {
     let saveTimeout;
     input.addEventListener('input', (e) => {
         clearTimeout(saveTimeout);
-        saveTimeout = setTimeout(async () => {
+        saveTimeout = setTimeout(() => {
             if (e.target.value.trim() === '') {
                 // Delete item if emptied
-                await deleteItem(item.id);
+                deleteItem(item.id);
             } else {
                 // Update item
-                await updateItemText(item.id, e.target.value);
+                updateItemText(item.id, e.target.value);
             }
         }, 500); // Debounce 500ms
     });
@@ -421,8 +284,8 @@ function createListItemElement(item, index) {
     const deleteBtn = document.createElement('button');
     deleteBtn.className = 'delete-btn';
     deleteBtn.innerHTML = '✕';
-    deleteBtn.addEventListener('click', async () => {
-        await deleteItem(item.id);
+    deleteBtn.addEventListener('click', () => {
+        deleteItem(item.id);
     });
 
     // Drag events
@@ -456,11 +319,11 @@ function createEmptyItemElement() {
 
     // Create new item when user types
     let createTimeout;
-    input.addEventListener('input', async (e) => {
+    input.addEventListener('input', (e) => {
         if (e.target.value.trim() !== '') {
             clearTimeout(createTimeout);
-            createTimeout = setTimeout(async () => {
-                await createNewItem(e.target.value);
+            createTimeout = setTimeout(() => {
+                createNewItem(e.target.value);
                 e.target.value = '';
             }, 500);
         }
@@ -472,87 +335,37 @@ function createEmptyItemElement() {
     return div;
 }
 
-async function createNewItem(text) {
-    if (!currentListId || !text.trim()) return;
+function createNewItem(text) {
+    const list = getCurrentList();
+    if (!list || !text.trim()) return;
 
-    try {
-        const position = items.length;
-
-        const { data, error } = await supabaseClient
-            .from('items')
-            .insert([
-                {
-                    list_id: currentListId,
-                    user_id: currentUser.id,
-                    text: text.trim(),
-                    position: position
-                }
-            ])
-            .select()
-            .single();
-
-        if (error) throw error;
-
-        items.push(data);
-        renderListItems();
-    } catch (error) {
-        showError('Error creating item: ' + error.message);
-    }
-}
-
-async function updateItemText(itemId, newText) {
-    try {
-        const { error } = await supabaseClient
-            .from('items')
-            .update({ text: newText })
-            .eq('id', itemId)
-            .eq('user_id', currentUser.id);
-
-        if (error) throw error;
-
-        // Update local items array
-        const item = items.find(i => i.id === itemId);
-        if (item) item.text = newText;
-    } catch (error) {
-        showError('Error updating item: ' + error.message);
-    }
-}
-
-async function deleteItem(itemId) {
-    try {
-        const { error } = await supabaseClient
-            .from('items')
-            .delete()
-            .eq('id', itemId)
-            .eq('user_id', currentUser.id);
-
-        if (error) throw error;
-
-        // Remove from local array and re-render
-        items = items.filter(i => i.id !== itemId);
-        await reorderItems();
-        renderListItems();
-    } catch (error) {
-        showError('Error deleting item: ' + error.message);
-    }
-}
-
-async function reorderItems() {
-    // Update positions in database
-    const updates = items.map((item, index) => {
-        item.position = index;
-        return supabaseClient
-            .from('items')
-            .update({ position: index })
-            .eq('id', item.id)
-            .eq('user_id', currentUser.id);
+    list.items.push({
+        id: generateId(),
+        text: text.trim()
     });
 
-    try {
-        await Promise.all(updates);
-    } catch (error) {
-        showError('Error reordering items: ' + error.message);
+    saveData();
+    renderListItems();
+}
+
+function updateItemText(itemId, newText) {
+    const list = getCurrentList();
+    if (!list) return;
+
+    const item = list.items.find(i => i.id === itemId);
+    if (item) {
+        item.text = newText;
+        saveData();
     }
+}
+
+function deleteItem(itemId) {
+    const list = getCurrentList();
+    if (!list) return;
+
+    list.items = list.items.filter(i => i.id !== itemId);
+    saveData();
+    renderListItems();
 }
 
 // ============================================
@@ -596,7 +409,7 @@ function handleDragLeave(e) {
     e.currentTarget.classList.remove('drag-over');
 }
 
-async function handleDrop(e) {
+function handleDrop(e) {
     if (e.stopPropagation) {
         e.stopPropagation();
     }
@@ -608,14 +421,14 @@ async function handleDrop(e) {
     if (draggedElement && target !== draggedElement && target.classList.contains('list-item')) {
         const draggedIndex = parseInt(draggedElement.dataset.index);
         const targetIndex = parseInt(target.dataset.index);
+        const list = getCurrentList();
 
-        if (!isNaN(draggedIndex) && !isNaN(targetIndex)) {
+        if (list && !isNaN(draggedIndex) && !isNaN(targetIndex)) {
             // Reorder items array
-            const [removed] = items.splice(draggedIndex, 1);
-            items.splice(targetIndex, 0, removed);
+            const [removed] = list.items.splice(draggedIndex, 1);
+            list.items.splice(targetIndex, 0, removed);
 
-            // Update positions and re-render
-            await reorderItems();
+            saveData();
             renderListItems();
         }
     }
@@ -634,14 +447,6 @@ function showEmptyState() {
             <p>Create a new list or select an existing one to get started!</p>
         </div>
     `;
-}
-
-function showLoading() {
-    document.getElementById('loadingIndicator').style.display = 'block';
-}
-
-function hideLoading() {
-    document.getElementById('loadingIndicator').style.display = 'none';
 }
 
 function showError(message) {

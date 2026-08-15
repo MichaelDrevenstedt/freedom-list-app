@@ -301,6 +301,13 @@ body {
     font-size: 1.1rem;
 }
 
+.storage-note {
+    text-align: center;
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+    margin-top: 1rem;
+}
+
 /* List Item Styles */
 .list-item {
     display: flex;
